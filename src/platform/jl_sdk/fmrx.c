@@ -187,6 +187,21 @@ __attribute__((noinline)) static uint32_t test_loop(void)    /* about 0.3 ms at 
 }
 static volatile FmrxStats_t s_st;
 static uint32_t s_mode;
+
+/* The receiver's real rate need not be exactly FM_RATE: the step follows how full the DAC's ring is, so that it neither
+ * runs dry nor overflows. Fuller than half: a longer step (fewer samples out); emptier: a shorter one. At most 3 %.
+ * Without the DAC: STEP_Q16. */
+__attribute__((section(".ramfunc.fm"))) static uint32_t dac_step(void)
+{
+	if (!(s_mode & FMRX_DAC))
+		return STEP_Q16;
+	int32_t len = (int32_t)(DAC_LEN & 0xFFFFu), room = (int32_t)(DAC_SWN & 0xFFFFu);
+	if (!len || room > len)
+		return STEP_Q16;
+	int32_t err = len / 2 - room;            /* samples over (+) or under (-) half full */
+	return (uint32_t)((int32_t)STEP_Q16 + err * 3);
+}
+
 volatile FmrxCrumb_t gFmCrumb __attribute__((section(".ram2.crumb")));
 
 void (*gFmTrace)(uint32_t step, uint32_t glue);
@@ -402,6 +417,7 @@ __attribute__((section(".ramfunc.fm"))) void fm_sample_output_handler(int16_t *b
 		s_per_ok = true;
 	}
 	s_st.frames += frames;
+	uint32_t step = dac_step();
 	for (uint32_t f = 0; f < frames; f++) {
 		int32_t x = ((int32_t)buf[2 * f] + (int32_t)buf[2 * f + 1]) / 2;
 		uint16_t a = (uint16_t)(x < 0 ? -x : x);
@@ -415,7 +431,7 @@ __attribute__((section(".ramfunc.fm"))) void fm_sample_output_handler(int16_t *b
 			else if (y < -32768)
 				y = -32768;
 			out[n++] = (int16_t)y;
-			s_phase += STEP_Q16;
+			s_phase += step;
 			if (n == sizeof out / sizeof out[0]) {
 				dac_put(out, n);
 				n = 0;
